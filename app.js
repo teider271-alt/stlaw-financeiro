@@ -225,7 +225,7 @@ function setOpening(month, cents) {
 async function saveToICloud() {
   if (!hasData()) { toast('Ainda não há dados para salvar.'); return; }
   const stamp = nowStamp();
-  const doc = { format: FORMAT, version: 1, schema: db.meta.schema || 7, exportedAt: stamp, device: 'iphone', data: db.data };
+  const doc = { format: FORMAT, version: 1, schema: db.meta.schema || 7, exportedAt: stamp, device: 'iphone', data: db.data, agenda: db.agenda || null };
   const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });
   const file = new File([blob], FILE_NAME, { type: 'application/json' });
   const done = () => {
@@ -261,6 +261,7 @@ async function onFilePicked(file) {
     toast('Esse não é o arquivo do S&T LAW (stlaw-financeiro.json).'); return;
   }
   const count = data.finance_entries.filter(e => !e.deleted_at).length;
+  const agendaCount = doc.agenda && Array.isArray(doc.agenda.itens) ? doc.agenda.itens.length : 0;
   const from = doc.device === 'mac' ? 'do Mac' : 'deste iPhone';
   const warn = isDirty()
     ? '<p class="note red">Atenção: este iPhone tem alterações que ainda não foram salvas no iCloud. Elas serão substituídas (fica uma cópia para desfazer).</p>'
@@ -268,7 +269,7 @@ async function onFilePicked(file) {
   openSheet(`
     <div class="eyebrow">Carregar do iCloud Drive</div>
     <h2>Atualizar com o arquivo ${from}</h2>
-    <p class="note">Arquivo de ${esc(humanStamp(doc.exportedAt))} · ${count} lançamentos.</p>
+    <p class="note">Arquivo de ${esc(humanStamp(doc.exportedAt))} · ${count} lançamentos${agendaCount ? ' · ' + agendaCount + ' itens da agenda' : ''}.</p>
     <p class="note">Os dados deste iPhone serão trocados pelos do arquivo. A versão atual fica guardada e pode ser desfeita.</p>
     ${warn}
     <div class="stack">
@@ -281,7 +282,9 @@ let pendingLoad = null;
 function confirmLoad() {
   const doc = pendingLoad; if (!doc) return;
   if (hasData()) writeJSON(PREV, db);
-  db = { data: { finance_plans: doc.data.finance_plans, finance_entries: doc.data.finance_entries, office_cash: doc.data.office_cash }, meta: {} };
+  const keepAgenda = db.agenda || null;
+  db = { data: { finance_plans: doc.data.finance_plans, finance_entries: doc.data.finance_entries, office_cash: doc.data.office_cash }, meta: {},
+    agenda: (doc.agenda && Array.isArray(doc.agenda.itens)) ? doc.agenda : keepAgenda };
   db.meta.schema = doc.schema || 7;
   db.meta.hash = fingerprint(db.data);
   db.meta.stamp = doc.exportedAt;
@@ -298,7 +301,7 @@ function undoLoad() {
 
 // ───────────── Interface ─────────────
 
-const state = { tab: 'inicio', month: currentMonth(), caixaFilter: 'tudo', recvGroup: null };
+const state = { tab: 'inicio', month: currentMonth(), caixaFilter: 'tudo', recvGroup: null, agendaView: 'hoje' };
 const $ = s => document.querySelector(s);
 let toastTimer = null;
 function toast(text) {
@@ -429,7 +432,7 @@ function ring(frac, color, size = 64, stroke = 8) {
 
 // ───────── Herói e abas ─────────
 
-const TABS = [['inicio', 'home', 'Início'], ['caixa', 'swap', 'Caixa'], ['contas', 'bills', 'Contas'], ['receber', 'inbox', 'A receber'], ['icloud', 'cloud', 'iCloud']];
+const TABS = [['inicio', 'home', 'Início'], ['agenda', 'calendar', 'Agenda'], ['caixa', 'swap', 'Caixa'], ['contas', 'bills', 'Contas'], ['receber', 'inbox', 'A receber'], ['icloud', 'cloud', 'iCloud']];
 
 function monthNav() {
   const m = state.month;
@@ -448,6 +451,7 @@ function glass(kind, ic, label, value) {
 }
 
 function heroHTML() {
+  if (state.tab === 'agenda') return agendaHero();
   if (!hasData() && state.tab !== 'icloud') return `<div class="hero-center"><div class="hero-label">Bem-vindo</div><div class="hero-sub">Carregue o arquivo do Mac para começar</div></div>`;
   const m = state.month, ind = hasData() ? indicators(m) : null;
   switch (state.tab) {
@@ -486,8 +490,99 @@ function render() {
   $('#hero').innerHTML = heroHTML();
   updateDirty();
   const v = $('#view');
-  if (!hasData() && state.tab !== 'icloud') { v.innerHTML = emptyView(); return; }
-  v.innerHTML = ({ inicio: homeView, caixa: cashView, contas: billsView, receber: receivablesView, icloud: syncView }[state.tab])();
+  if (!hasData() && !['icloud', 'agenda'].includes(state.tab)) { v.innerHTML = emptyView(); return; }
+  v.innerHTML = ({ agenda: agendaView, inicio: homeView, caixa: cashView, contas: billsView, receber: receivablesView, icloud: syncView }[state.tab])();
+}
+
+// ───────────── Agenda (somente leitura — vem do Mac no mesmo arquivo do iCloud) ─────────────
+
+const PJ_KEY = 'stlaw.agenda.projudi';
+const WEEKDAYS = ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
+function showProJudi() { const v = readJSON(PJ_KEY); return v === null ? !(db.agenda && db.agenda.mostrarProjudi === false) : v; }
+function addDays(iso, n) { const [y, m, d] = iso.split('-').map(Number); return isoDate(new Date(y, m - 1, d + n)); }
+function agendaItems() {
+  const all = (db.agenda && db.agenda.itens) || [];
+  return all.filter(i => showProJudi() || !i.projudi);
+}
+function dueLevel(i) {
+  if (i.concluida) return ['concluído', 'var(--sucesso)'];
+  const t = today();
+  if (i.data < t) return ['atrasado', 'var(--perigo)'];
+  if (i.data === t) return ['hoje', 'var(--perigo)'];
+  if (i.data === addDays(t, 1)) return ['amanhã', '#E0731F'];
+  if (i.data <= addDays(t, 7)) return ['em ' + Math.round((new Date(i.data) - new Date(t)) / 86400000) + ' dias', '#C9960C'];
+  return [brShort(i.data), 'var(--texto2)'];
+}
+function agendaGroups() {
+  const t = today(), end = addDays(t, 6), list = agendaItems();
+  return {
+    late: list.filter(i => !i.concluida && i.data < t),
+    today: list.filter(i => i.data === t),
+    week: list.filter(i => i.data > t && i.data <= end),
+    end,
+  };
+}
+function agendaHero() {
+  if (!db.agenda) return `<div class="hero-center"><div class="hero-label">Agenda</div><div class="hero-sub">Envie do Mac para ver os prazos aqui</div></div>`;
+  const g = agendaGroups(), pend = g.today.filter(i => !i.concluida).length;
+  const d = new Date(), label = `${WEEKDAYS[d.getDay()]}, ${pad(d.getDate())} de ${MONTHS[d.getMonth()]}`;
+  return `<div class="hero-center" style="margin-top:4px"><div class="hero-label">${esc(label.charAt(0).toUpperCase() + label.slice(1))}</div>
+    <div class="hero-big">${pend}<small> ${pend === 1 ? 'prazo hoje' : 'prazos hoje'}</small></div></div>
+    <div class="glass-row">${glass(g.late.length ? 'bad' : 'ok', 'alert', 'Atrasados', String(g.late.length))}${glass('in', 'calendar', 'Próximos 7 dias', String(g.week.filter(i => !i.concluida).length))}</div>`;
+}
+function agendaRow(i) {
+  const [lv, color] = dueLevel(i);
+  const sub = [i.cliente, i.hora].filter(Boolean).join(' · ');
+  return `<div class="row agenda-row">
+    <span class="due-bar" style="background:${color}"></span>
+    <div class="main">
+      <div class="t"><span class="nm ${i.concluida ? 'done' : ''}">${esc(i.titulo)}</span></div>
+      <div class="s">${esc(sub)}</div>
+      <div class="s court">${i.tribunal ? esc(i.tribunal) : 'Tribunal não informado'}${i.referencia ? ' · ' + esc(i.referencia) : ''}</div>
+    </div>
+    <span class="due-pill" style="color:${color};background:color-mix(in srgb, ${color} 12%, transparent)">${esc(lv)}</span>
+  </div>`;
+}
+function agendaDay(iso, items) {
+  const [y, m, d] = iso.split('-').map(Number), w = WEEKDAYS[new Date(y, m - 1, d).getDay()];
+  return `<div class="day-head">${esc(w)} · ${brShort(iso)}${iso === today() ? ' · hoje' : ''}</div>${items.map(agendaRow).join('')}`;
+}
+function agendaView() {
+  if (!db.agenda) return `<div class="card welcome">
+    <div class="bigicon">${icon('calendar', 36, 1.8)}</div>
+    <div class="title">A agenda vem do Mac</div>
+    <ol class="steps" style="text-align:left;margin-top:16px">
+      <li>No Mac, clique em <b>iPhone › Enviar para o iPhone</b>.</li>
+      <li>Aqui, em <b>iCloud › Carregar do iCloud Drive</b>, escolha <b>stlaw-financeiro.json</b>.</li>
+    </ol></div>`;
+  const g = agendaGroups(), v = state.agendaView, pj = showProJudi();
+  const hasPJ = ((db.agenda && db.agenda.itens) || []).some(i => i.projudi);
+  let body = '';
+  if (v === 'hoje') {
+    body = `<div class="card flush">
+      <div class="card-head"><div class="ci ${g.today.length ? 'vermelho' : 'verde'}">${icon('calendar')}</div><div class="title">Hoje<i>${brShort(today())}</i></div><span class="chip ${g.today.length ? 'vermelho' : 'verde'}">${g.today.length}</span></div>
+      ${g.today.length ? g.today.map(agendaRow).join('') : '<div class="empty">Nenhum prazo para hoje.</div>'}
+    </div>`;
+  } else {
+    const days = [];
+    for (let d = today(); d <= g.end; d = addDays(d, 1)) days.push(d);
+    const blocks = days.map(d => { const its = agendaItems().filter(i => i.data === d); return its.length ? agendaDay(d, its) : ''; }).join('');
+    body = `<div class="card flush">
+      <div class="card-head"><div class="ci azul">${icon('calendar')}</div><div class="title">Próximos 7 dias<i>até ${brShort(g.end)}</i></div><span class="chip">${g.today.length + g.week.length}</span></div>
+      ${blocks || '<div class="empty">Nenhum prazo nos próximos 7 dias.</div>'}
+    </div>`;
+  }
+  const late = g.late.length ? `<div class="card flush">
+      <div class="card-head"><div class="ci vermelho">${icon('alert')}</div><div class="title">Atrasados<i>pendentes</i></div><span class="chip vermelho">${g.late.length}</span></div>
+      ${g.late.map(agendaRow).join('')}</div>` : '';
+  return `
+  <div class="seg agenda-seg">
+    <button data-action="agenda-view" data-v="hoje" class="${v === 'hoje' ? 'on' : ''}">Hoje</button>
+    <button data-action="agenda-view" data-v="semana" class="${v === 'semana' ? 'on' : ''}">Semana</button>
+  </div>
+  ${late}${body}
+  ${hasPJ ? `<button class="pj-toggle" data-action="agenda-projudi"><span class="box ${pj ? 'on' : ''}">${pj ? icon('check', 14, 3) : ''}</span>Mostrar prazos do ProJudi TJPR</button>` : ''}
+  <p class="agenda-note">Agenda do Mac de ${esc(br(db.agenda.geradaEm))} · para atualizar, envie de novo pelo Mac.</p>`;
 }
 
 function emptyView() {
@@ -890,6 +985,8 @@ document.addEventListener('click', ev => {
       case 'confirm-load': confirmLoad(); break;
       case 'undo-load': if (confirm('Voltar para os dados que estavam aqui antes da última carga?')) undoLoad(); break;
       case 'close-sheet': closeSheet(); break;
+      case 'agenda-view': state.agendaView = el.dataset.v; render(); break;
+      case 'agenda-projudi': writeJSON(PJ_KEY, !showProJudi()); render(); break;
     }
   } catch (err) { toast(err.message || String(err)); }
 });

@@ -261,7 +261,7 @@ main {
 .fab[hidden] { display: none; }
 .tabs {
   position: fixed; left: 12px; right: 12px; bottom: calc(10px + var(--safe-bottom)); z-index: 30;
-  display: grid; grid-template-columns: repeat(5, 1fr); padding: 6px;
+  display: grid; grid-template-columns: repeat(6, 1fr); padding: 6px;
   background: rgba(14, 24, 36, .92); border-radius: 24px;
   -webkit-backdrop-filter: blur(16px) saturate(1.4); backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: 0 10px 30px rgba(14,24,36,.3);
@@ -315,3 +315,19 @@ main {
 .barline { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
 .barline .bar { flex: 1; margin: 0; }
 .barline .pct { width: auto; font-size: 11px; color: var(--texto2); font-variant-numeric: tabular-nums; }
+
+/* Agenda (somente leitura) */
+.agenda-seg { margin-bottom: 14px; }
+.agenda-row { align-items: flex-start; }
+.agenda-row .due-bar { width: 4px; align-self: stretch; border-radius: 2px; flex: none; min-height: 40px; }
+.agenda-row + .agenda-row::before { left: 34px; }
+.agenda-row .t .nm { white-space: normal; }
+.agenda-row .nm.done { text-decoration: line-through; color: var(--texto2); }
+.agenda-row .s.court { color: var(--azul); font-weight: 550; }
+.due-pill { flex: none; font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 999px; margin-top: 2px; }
+.hero-big { font-family: var(--round); font-size: 44px; font-weight: 700; color: #fff; line-height: 1.1; }
+.hero-big small { font-size: 16px; font-weight: 600; color: rgba(255,255,255,.7); }
+.pj-toggle { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; color: var(--tinta); padding: 6px 4px 2px; }
+.pj-toggle .box { width: 22px; height: 22px; border-radius: 7px; border: 2px solid var(--texto3); display: grid; place-items: center; color: #fff; }
+.pj-toggle .box.on { background: var(--azul); border-color: var(--azul); }
+.agenda-note { font-size: 12px; color: var(--texto3); text-align: center; margin: 14px 0 0; }

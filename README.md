@@ -18,6 +18,9 @@ App web que funciona **offline** e fica na tela de início do iPhone. Ele usa as
 - **Atualizou no Mac:** clique em **iPhone › Enviar para o iPhone**. No iPhone, toque em **Carregar do iCloud Drive**.
 - Se os dois aparelhos tiverem alterações, o Mac pergunta qual versão manter. O iPhone guarda a versão anterior, que pode ser desfeita.
 
+## Agenda
+A aba **Agenda** mostra os prazos de **hoje** e dos **próximos 7 dias** (e os atrasados), com cliente e tribunal. Ela é só para consulta: vem do Mac junto com o arquivo do iCloud (**iPhone › Enviar para o iPhone**) e é atualizada a cada carga. O check **Mostrar prazos do ProJudi TJPR** oculta ou mostra os prazos do ProJudi.
+
 ## Arquivos
 - `index.html`, `app.css`, `app.js`: o app.
 - `sw.js`: guarda o app no aparelho para abrir sem internet.

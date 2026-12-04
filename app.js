@@ -140,7 +140,16 @@ function division(month) {
 function opening(month) { const r = db.data.office_cash.find(o => o.month === month); return r ? r.opening_cents : null; }
 function officeCash(month) { const o = opening(month), d = division(month); return { opening: o, division: d, closing: (o ?? 0) + d.saldoEscritorio }; }
 function suggestedOpening(month) { const c = officeCash(addMonths(month, -1)); return c.opening === null ? null : c.closing; }
-function pendingIn() { return live().filter(e => e.kind === 'entrada' && e.status === 'pendente'); }
+/** Mesma regra do Mac: taxa de manutenção do PRÓXIMO ano, gerada quando o cliente pagou a deste — ainda não é cobrança.
+ *  Fica fora de "A receber" até faltarem 2 meses para vencer. */
+function isRenewalAhead(e) {
+  if (e.category !== MANUT || e.status !== 'pendente' || !e.plan_id || !e.due_date) return false;
+  if (e.due_date <= addDate(today(), 'mensal', 2)) return false;
+  const since = addDate(today(), 'mensal', -11);
+  return live().some(p => p.plan_id === e.plan_id && p.status === 'pago' && p.category === MANUT && (p.due_date || p.paid_date || '') >= since);
+}
+function renewalsAhead() { return live().filter(isRenewalAhead); }
+function pendingIn() { return live().filter(e => e.kind === 'entrada' && e.status === 'pendente' && !isRenewalAhead(e)); }
 function toReceive(month) {
   const list = ledger(month, 'entrada').filter(e => e.status === 'pendente');
   if (month === currentMonth()) list.push(...pendingIn().filter(e => (e.due_date || '9999') < month + '-01'));
@@ -733,7 +742,7 @@ function billsView() {
 }
 
 function receivablesView() {
-  const pend = pendingIn();
+  const pend = pendingIn(), ahead = renewalsAhead();
   const parcelPlans = db.data.finance_plans.filter(p => p.plan_type === 'parcelamento' && p.kind === 'entrada' && p.active);
   const parcelIds = new Set(parcelPlans.map(p => p.id));
   const maint = pend.filter(e => e.category === MANUT);
@@ -752,6 +761,8 @@ function receivablesView() {
     { id: 'sucumb', icon: 'scale', color: '#2E7D5B', title: 'Sucumbências', list: sucumb, sub: n => `${n} estimativa(s)` },
     { id: 'parcel', icon: 'briefcase', color: '#115384', title: 'Parcelamentos', list: plans.flatMap(x => x.open), sub: () => `${plans.length} cliente(s)` },
     ...(others.length ? [{ id: 'outros', icon: 'dots', color: '#8A9AAB', title: 'Outros', list: others, sub: n => `${n} valor(es)` }] : []),
+    ...(ahead.length ? [{ id: 'renov', icon: 'calendar', color: '#2E7D5B', title: 'Já pagas · próx. ano', head: 'Taxas já pagas este ano', headSub: 'próxima renovação',
+      list: ahead, sub: n => `${n} renovação(ões)` }] : []),
   ];
   const sel = groups.find(g => g.id === state.recvGroup) || groups[0];
   const cards = groups.map(g => `<button class="gcard ${g === sel ? 'on' : ''}" data-action="recv-group" data-g="${g.id}">
@@ -773,7 +784,7 @@ function receivablesView() {
     }).join('') || '<div class="empty">Nenhum parcelamento em aberto.</div>';
   } else {
     const list = [...sel.list].sort((a, b) => ((a.due_date || '') + (a.client_name || '')).localeCompare((b.due_date || '') + (b.client_name || '')));
-    detail = list.map(e => recvRow(e, 'Receber')).join('') || '<div class="empty">Nada pendente aqui.</div>';
+    detail = list.map(e => recvRow(e, sel.id === 'renov' ? 'Pagou adiantado' : 'Receber')).join('') || '<div class="empty">Nada pendente aqui.</div>';
   }
   return `
   <div class="group-grid">${cards}</div>
@@ -781,6 +792,7 @@ function receivablesView() {
     <div class="card-head"><div class="ci" style="background:${sel.color}1A;color:${sel.color}">${icon(sel.icon)}</div>
       <div class="title">${esc(sel.head || sel.title)}<i>${esc(sel.headSub || money(sum(sel.list, e => e.amount_cents)))}</i></div></div>
     ${sel.id === 'sucumb' ? '<div class="empty" style="padding-bottom:6px">Valores estimados e sem data: entram quando o processo termina.</div>' : ''}
+    ${sel.id === 'renov' ? '<div class="empty" style="padding-bottom:6px">Já pagaram a taxa deste ano. A do próximo fica aqui só para acompanhar e entra em “a receber” 2 meses antes de vencer.</div>' : ''}
     ${detail}
   </div>`;
 }

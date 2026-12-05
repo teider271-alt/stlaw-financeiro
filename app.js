@@ -155,6 +155,21 @@ function toReceive(month) {
   if (month === currentMonth()) list.push(...pendingIn().filter(e => (e.due_date || '9999') < month + '-01'));
   return list.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || ''));
 }
+/** Valores de contratos fechados no mês que vencem depois (ex.: taxa de manutenção de junho):
+ *  aparecem no "a receber" do mês só para você dar o check quando o cliente pagar — não entram no total do mês. */
+function newContractsIn(month) {
+  const inMonth = new Set(toReceive(month).map(e => e.id));
+  return pendingIn().filter(e => e.origin === 'contrato' && !inMonth.has(e.id) &&
+    (e.created_at || e.entry_date || '').slice(0, 7) === month)
+    .sort((a, b) => ((a.client_name || '') + (a.due_date || '')).localeCompare((b.client_name || '') + (b.due_date || '')));
+}
+function newContractsBlock(month) {
+  const l = newContractsIn(month);
+  if (!l.length) return '';
+  return `<div class="day-head">Contratos novos · lançados em ${esc(monthName(month).toLowerCase())}</div>
+    <div class="empty" style="padding:0 18px 4px;text-align:left">Vencem depois — fora do total do mês. Dê o check quando o cliente pagar.</div>
+    ${l.map(e => recvRow(e)).join('')}`;
+}
 function planEntries(id) { return live().filter(e => e.plan_id === id).sort((a, b) => (a.due_date || a.paid_date || '').localeCompare(b.due_date || b.paid_date || '')); }
 
 function nextId() { return db.data.finance_entries.reduce((m, e) => Math.max(m, e.id || 0), 0) + 1; }
@@ -613,7 +628,7 @@ function recvRow(e, label = 'Recebi') {
   const n = e.installment_total > 1 ? `<span class="badge">${e.installment_number}/${e.installment_total}</span>` : '';
   return `<div class="row">${catIcon(e.category)}
     <div class="main"><div class="t"><span class="nm">${esc(e.client_name || shortTitle(e))}</span>${n}</div>
-      <div class="s ${late ? 'red' : ''}">${late ? 'atrasado · venceu ' : 'vence '}${e.due_date ? brShort(e.due_date) : '—'}</div></div>
+      <div class="s ${late ? 'red' : ''}">${late ? 'atrasado · venceu ' : 'vence '}${e.due_date ? (e.due_date.slice(0, 4) === today().slice(0, 4) ? brShort(e.due_date) : br(e.due_date)) : '—'}${e.category === MANUT && !late ? ' · manutenção' : ''}</div></div>
     <div class="rc"><div class="amt num">${money(e.amount_cents)}</div>
       <button class="pill sm ${label === 'Recebi' ? 'green' : 'soft'}" data-action="receive" data-id="${e.id}">${label === 'Recebi' ? icon('check', 14, 2.8) : ''}${label}</button></div>
   </div>`;
@@ -685,7 +700,8 @@ function homeView() {
 
   <div class="card flush">
     <div class="card-head"><div class="ci verde">${icon('inbox')}</div><div class="title">A receber<i>${name}</i></div><span class="chip">${money(sum(rec, e => e.amount_cents))}</span></div>
-    ${rec.length ? rec.map(e => recvRow(e)).join('') : '<div class="empty">Nada pendente para este mês.</div>'}
+    ${rec.length ? rec.map(e => recvRow(e)).join('') : (newContractsIn(m).length ? '' : '<div class="empty">Nada pendente para este mês.</div>')}
+    ${newContractsBlock(m)}
   </div>
 
   <div class="card">
@@ -701,12 +717,12 @@ function homeView() {
 function cashView() {
   const m = state.month, f = state.caixaFilter;
   const ins = ledger(m, 'entrada').filter(e => e.status === 'pago'), outs = ledger(m, 'saida').filter(e => e.status === 'pago');
-  const rec = toReceive(m);
+  const rec = toReceive(m), novos = newContractsIn(m);
   const list = f === 'entradas' ? ins : f === 'saidas' ? outs : [...ins, ...outs];
   return `
-  ${rec.length ? `<div class="card flush">
+  ${rec.length || novos.length ? `<div class="card flush">
     <div class="card-head"><div class="ci verde">${icon('inbox')}</div><div class="title">A receber<i>ainda fora do caixa</i></div><span class="chip">${money(sum(rec, e => e.amount_cents))}</span></div>
-    ${rec.map(e => recvRow(e)).join('')}</div>` : ''}
+    ${rec.map(e => recvRow(e)).join('')}${newContractsBlock(m)}</div>` : ''}
   <div class="seg" id="caixa-filter">
     <button data-filter="tudo" class="${f === 'tudo' ? 'on' : ''}">Tudo</button>
     <button data-filter="entradas" class="${f === 'entradas' ? 'on' : ''}">Entradas</button>

@@ -113,6 +113,10 @@ function shortTitle(e) {
   if (parts.length > 1 && ['Parcelamento', 'Taxa anual de manutenção', 'Recorrência'].includes(parts[0])) parts.shift();
   return parts.join(' — ');
 }
+/** Nome corrigido do cliente (vem do Mac, cadastro de Clientes). Só para exibir: o lançamento guarda o nome do Caixa. */
+const personName = label => (label && db.names && db.names[label]) || null;
+const whoOf = e => personName(e.client_name) || e.client_name || shortTitle(e);
+const labelNote = e => personName(e.client_name) ? esc(e.client_name) + ' · ' : '';
 function ledger(month, kind) { return live().filter(e => e.month === month && e.kind === kind && (e.status === 'pago' || e.due_date)); }
 function sum(list, f = eff) { return list.reduce((a, e) => a + f(e), 0); }
 function indicators(month) {
@@ -307,8 +311,10 @@ function confirmLoad() {
   const doc = pendingLoad; if (!doc) return;
   if (hasData()) writeJSON(PREV, db);
   const keepAgenda = db.agenda || null;
+  const keepNames = db.names || null;
   db = { data: { finance_plans: doc.data.finance_plans, finance_entries: doc.data.finance_entries, office_cash: doc.data.office_cash }, meta: {},
-    agenda: (doc.agenda && Array.isArray(doc.agenda.itens)) ? doc.agenda : keepAgenda };
+    agenda: (doc.agenda && Array.isArray(doc.agenda.itens)) ? doc.agenda : keepAgenda,
+    names: (doc.clientes && typeof doc.clientes === 'object') ? doc.clientes : (keepNames || {}) };
   db.meta.schema = doc.schema || 7;
   db.meta.hash = fingerprint(db.data);
   db.meta.stamp = doc.exportedAt;
@@ -627,8 +633,8 @@ function recvRow(e, label = 'Recebi') {
   const late = displayStatus(e) === 'atrasado';
   const n = e.installment_total > 1 ? `<span class="badge">${e.installment_number}/${e.installment_total}</span>` : '';
   return `<div class="row">${catIcon(e.category)}
-    <div class="main"><div class="t"><span class="nm">${esc(e.client_name || shortTitle(e))}</span>${n}</div>
-      <div class="s ${late ? 'red' : ''}">${late ? 'atrasado · venceu ' : 'vence '}${e.due_date ? (e.due_date.slice(0, 4) === today().slice(0, 4) ? brShort(e.due_date) : br(e.due_date)) : '—'}${e.category === MANUT && !late ? ' · manutenção' : ''}</div></div>
+    <div class="main"><div class="t"><span class="nm">${esc(whoOf(e))}</span>${n}</div>
+      <div class="s ${late ? 'red' : ''}">${labelNote(e)}${late ? 'atrasado · venceu ' : 'vence '}${e.due_date ? (e.due_date.slice(0, 4) === today().slice(0, 4) ? brShort(e.due_date) : br(e.due_date)) : '—'}${e.category === MANUT && !late ? ' · manutenção' : ''}</div></div>
     <div class="rc"><div class="amt num">${money(e.amount_cents)}</div>
       <button class="pill sm ${label === 'Recebi' ? 'green' : 'soft'}" data-action="receive" data-id="${e.id}">${label === 'Recebi' ? icon('check', 14, 2.8) : ''}${label}</button></div>
   </div>`;
@@ -637,7 +643,7 @@ function entryRow(e) {
   const n = e.installment_total > 1 ? `<span class="badge">${e.installment_number}/${e.installment_total}</span>` : '';
   const office = e.kind === 'entrada' && e.split_mode === 'escritorio' ? '<span class="badge esc">escritório</span>' : '';
   return `<button class="row" data-action="edit" data-id="${e.id}">${catIcon(e.category)}
-    <div class="main"><div class="t"><span class="nm">${esc(shortTitle(e))}</span>${n}${office}</div><div class="s">${esc(e.category)}</div></div>
+    <div class="main"><div class="t"><span class="nm">${esc(personName(e.client_name) || shortTitle(e))}</span>${n}${office}</div><div class="s">${labelNote(e)}${esc(e.category)}</div></div>
     <div class="amt ${e.kind === 'entrada' ? 'in' : 'out'}">${e.kind === 'entrada' ? '+' : '−'} ${money(eff(e))}</div>
   </button>`;
 }
@@ -790,7 +796,7 @@ function receivablesView() {
     detail = plans.map(x => {
       const pct = Math.round(100 * x.paid.length / Math.max(1, x.list.length));
       return `<div class="row" style="flex-wrap:wrap">${catIcon(x.p.category)}
-        <div class="main"><div class="t"><span class="nm">${esc(x.p.client_name || x.p.description)}</span></div>
+        <div class="main"><div class="t"><span class="nm">${esc(personName(x.p.client_name) || x.p.client_name || x.p.description)}</span></div>
           <div class="s ${x.overdue ? 'red' : ''}">${x.paid.length} de ${x.list.length} pagas${x.next && x.next.due_date ? ' · próxima ' + br(x.next.due_date) : ''}</div></div>
         <div class="amt">${money(x.remaining)}</div>
         <div style="flex-basis:100%;padding-left:52px;display:flex;align-items:center;gap:10px">
@@ -851,7 +857,7 @@ function sheetHead(e, eyebrow, title) {
 
 function receiveSheet(e) {
   editing = e;
-  openSheet(`${sheetHead(e, 'Registrar recebimento', e.client_name || shortTitle(e))}
+  openSheet(`${sheetHead(e, 'Registrar recebimento', whoOf(e))}
     <div class="sheet-amount num">${money(e.amount_cents)}</div>
     <p class="note" style="text-align:center;margin:0 0 6px">${e.due_date ? 'vence ' + br(e.due_date) : 'sem vencimento'}</p>
     <div class="stack">
@@ -864,7 +870,7 @@ function receiveSheet(e) {
 }
 function receiveOtherSheet(e) {
   editing = e;
-  openSheet(`${sheetHead(e, 'Registrar recebimento', e.client_name || shortTitle(e))}
+  openSheet(`${sheetHead(e, 'Registrar recebimento', whoOf(e))}
     <label class="field"><span>Valor recebido (R$)</span><input class="money num" id="f-amount" inputmode="decimal" value="${moneyEdit(e.amount_cents)}"></label>
     <label class="field"><span>Data do recebimento</span><input type="date" id="f-date" value="${today()}"></label>
     ${splitField(e.split_mode || 'socios')}

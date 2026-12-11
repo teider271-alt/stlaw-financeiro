@@ -162,6 +162,7 @@ function toReceive(month) {
 /** Valores de contratos fechados no mês que vencem depois (ex.: taxa de manutenção de junho):
  *  aparecem no "a receber" do mês só para você dar o check quando o cliente pagar — não entram no total do mês. */
 function newContractsIn(month) {
+  return []; // taxas futuras só aparecem no mês em que vencem
   const inMonth = new Set(toReceive(month).map(e => e.id));
   return pendingIn().filter(e => e.origin === 'contrato' && !inMonth.has(e.id) &&
     (e.created_at || e.entry_date || '').slice(0, 7) === month)
@@ -241,6 +242,38 @@ function trash(entry) {
   const e = db.data.finance_entries.find(x => x.id === entry.id);
   if (e) { e.deleted_at = sqlNow(); persist(); }
 }
+/** Recorrência aberta (taxa anual de manutenção): a próxima cobrança só nasce na baixa. */
+function isOpenRecurrence(e) {
+  const p = e && e.plan_id ? db.data.finance_plans.find(x => x.id === e.plan_id) : null;
+  return !!p && p.plan_type === 'recorrente' && p.installments == null && !!p.active;
+}
+/** Exclui um "a receber" (igual ao Mac). debt: fica no histórico do cliente como dívida em aberto.
+ *  Recorrência aberta: keepNext prevê a próxima cobrança; senão encerra a recorrência. */
+function removeReceivable(entry, debt, note, keepNext) {
+  const e = db.data.finance_entries.find(x => x.id === entry.id);
+  if (!e) return;
+  if (isOpenRecurrence(e)) {
+    const plan = db.data.finance_plans.find(x => x.id === e.plan_id);
+    if (keepNext) {
+      const others = live().filter(x => x.plan_id === e.plan_id && x.id !== e.id && x.status === 'pendente');
+      if (!others.length && e.due_date) {
+        const n = newEntry(plan.kind, currentMonth());
+        Object.assign(n, {
+          category: plan.category, client_name: plan.client_name, description: plan.description, amount_cents: e.amount_cents,
+          due_date: addDate(e.due_date, plan.frequency, 1), entry_date: today(), status: 'pendente', paid_date: null,
+          plan_id: plan.id, installment_number: (e.installment_number || 0) + 1, split_mode: e.split_mode || 'socios', origin: 'manual'
+        });
+        saveEntry(n);
+      }
+    } else {
+      plan.active = 0;
+      for (const x of live()) if (x.plan_id === plan.id && x.status === 'pendente' && x.id !== e.id) x.deleted_at = sqlNow();
+    }
+  }
+  e.deleted_at = sqlNow(); e.updated_at = sqlNow();
+  if (debt) { e.debt_open = 1; e.debt_note = (note || '').trim() || null; }
+  persist();
+}
 function setOpening(month, cents) {
   db.data.office_cash = db.data.office_cash.filter(o => o.month !== month);
   if (cents !== null) db.data.office_cash.push({ month, opening_cents: cents, notes: null, updated_at: sqlNow() });
@@ -312,9 +345,11 @@ function confirmLoad() {
   if (hasData()) writeJSON(PREV, db);
   const keepAgenda = db.agenda || null;
   const keepNames = db.names || null;
+  const keepClients = db.clients || null;
   db = { data: { finance_plans: doc.data.finance_plans, finance_entries: doc.data.finance_entries, office_cash: doc.data.office_cash }, meta: {},
     agenda: (doc.agenda && Array.isArray(doc.agenda.itens)) ? doc.agenda : keepAgenda,
-    names: (doc.clientes && typeof doc.clientes === 'object') ? doc.clientes : (keepNames || {}) };
+    names: (doc.clientes && typeof doc.clientes === 'object') ? doc.clientes : (keepNames || {}),
+    clients: Array.isArray(doc.cadastro) ? doc.cadastro : (keepClients || []) };
   db.meta.schema = doc.schema || 7;
   db.meta.hash = fingerprint(db.data);
   db.meta.stamp = doc.exportedAt;
@@ -368,6 +403,8 @@ const ICONS = {
   calendar: 'M4 6h16v15H4zM4 10.5h16M8 3v4M16 3v4',
   wallet: 'M3 7.5h15a3 3 0 0 1 3 3V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7.5 15 3.5v4M16.5 14h.01',
   users: 'M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2.5 21a6.5 6.5 0 0 1 13 0M16 3.3a4 4 0 0 1 0 7.4M21.5 21a6.5 6.5 0 0 0-4-6',
+  phone: 'M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4',
   alert: 'M12 9v4M12 16.5h.01M10.3 4.2 2.6 18a2 2 0 0 0 1.7 3h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z',
   clock: 'M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z',
   upload: 'M12 16V4M7 9l5-5 5 5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4',
@@ -462,7 +499,7 @@ function ring(frac, color, size = 64, stroke = 8) {
 
 // ───────── Herói e abas ─────────
 
-const TABS = [['inicio', 'home', 'Início'], ['agenda', 'calendar', 'Agenda'], ['caixa', 'swap', 'Caixa'], ['contas', 'bills', 'Contas'], ['receber', 'inbox', 'A receber'], ['icloud', 'cloud', 'iCloud']];
+const TABS = [['inicio', 'home', 'Início'], ['agenda', 'calendar', 'Agenda'], ['caixa', 'swap', 'Caixa'], ['contas', 'bills', 'Contas'], ['receber', 'inbox', 'Receber'], ['clientes', 'users', 'Clientes'], ['icloud', 'cloud', 'iCloud']];
 
 function monthNav() {
   const m = state.month;
@@ -502,6 +539,12 @@ function heroHTML() {
         <div class="hero-sub">${pend.length} valores pendentes</div></div>
         <div class="glass-row">${glass(late.length ? 'bad' : 'ok', 'alert', 'Em atraso', money(sum(late, e => e.amount_cents)))}${glass('in', 'calendar', 'Vence no mês', money(sum(mes, e => e.amount_cents)))}</div>`;
     }
+    case 'clientes': {
+      const cs = clientsWithMoney(), open = cs.reduce((a, x) => a + x.m.open, 0), debt = cs.reduce((a, x) => a + x.m.debt, 0);
+      return `<div class="hero-center" style="margin-top:4px"><div class="hero-label">Clientes</div><div class="hero-big num">${cs.length}</div>
+        <div class="hero-sub">${cs.filter(x => !x.c.arquivado).length} ativos · ${cs.filter(x => x.c.arquivado).length} arquivados</div></div>
+        <div class="glass-row">${glass(open ? 'in' : 'ok', 'inbox', 'Em aberto', money(open))}${glass(debt ? 'bad' : 'ok', 'alert', 'Dívidas', money(debt))}</div>`;
+    }
     case 'icloud': {
       const dirty = isDirty();
       return `<div class="hero-center" style="margin-top:4px"><div class="welcome" style="padding:6px 0 0">
@@ -521,7 +564,9 @@ function render() {
   updateDirty();
   const v = $('#view');
   if (!hasData() && !['icloud', 'agenda'].includes(state.tab)) { v.innerHTML = emptyView(); return; }
-  v.innerHTML = ({ agenda: agendaView, inicio: homeView, caixa: cashView, contas: billsView, receber: receivablesView, icloud: syncView }[state.tab])();
+  v.innerHTML = ({ agenda: agendaView, inicio: homeView, caixa: cashView, contas: billsView, receber: receivablesView, clientes: clientsView, icloud: syncView }[state.tab])();
+  const q = $('#client-q');
+  if (q) q.addEventListener('input', () => { state.clientQuery = q.value; $('#client-list').innerHTML = clientListHTML(); });
 }
 
 // ───────────── Agenda (somente leitura — vem do Mac no mesmo arquivo do iCloud) ─────────────
@@ -636,7 +681,8 @@ function recvRow(e, label = 'Recebi') {
     <div class="main"><div class="t"><span class="nm">${esc(whoOf(e))}</span>${n}</div>
       <div class="s ${late ? 'red' : ''}">${labelNote(e)}${late ? 'atrasado · venceu ' : 'vence '}${e.due_date ? (e.due_date.slice(0, 4) === today().slice(0, 4) ? brShort(e.due_date) : br(e.due_date)) : '—'}${e.category === MANUT && !late ? ' · manutenção' : ''}</div></div>
     <div class="rc"><div class="amt num">${money(e.amount_cents)}</div>
-      <button class="pill sm ${label === 'Recebi' ? 'green' : 'soft'}" data-action="receive" data-id="${e.id}">${label === 'Recebi' ? icon('check', 14, 2.8) : ''}${label}</button></div>
+      <div class="rc-btns"><button class="pill sm ${label === 'Recebi' ? 'green' : 'soft'}" data-action="receive" data-id="${e.id}">${label === 'Recebi' ? icon('check', 14, 2.8) : ''}${label}</button>
+      <button class="icon-btn" data-action="remove" data-id="${e.id}" aria-label="Excluir do a receber">${icon('trash', 17, 2)}</button></div></div>
   </div>`;
 }
 function entryRow(e) {
@@ -841,6 +887,90 @@ function syncView() {
     <div><b>Desfazer a última carga</b><small>Volta para os dados que estavam aqui antes</small></div></button>` : ''}`;
 }
 
+// ───────── Clientes (vem do Mac; valores calculados dos lançamentos deste aparelho) ─────────
+
+const fname = e => ((e.client_name || '').trim()) || (e.description || '').trim();
+/** Lançamentos de entrada do cliente pelos nomes do Caixa ligados a ele no Mac (nunca por semelhança de nome). */
+function clientMoney(c) {
+  const names = new Set(c.nomesCaixa || []);
+  const all = db.data.finance_entries.filter(e => e.kind === 'entrada' && names.has(fname(e)) &&
+    (!e.deleted_at || (e.debt_open == 1 && e.status === 'pendente')));
+  const paid = all.filter(e => !e.deleted_at && e.status === 'pago');
+  const debts = all.filter(e => e.deleted_at && e.debt_open == 1);
+  const pend = all.filter(e => !e.deleted_at && e.status === 'pendente');
+  const ahead = pend.filter(isRenewalAhead), suc = pend.filter(e => e.category === 'Honorários sucumbenciais');
+  const open = pend.filter(e => !isRenewalAhead(e) && e.category !== 'Honorários sucumbenciais');
+  const s = l => l.reduce((a, e) => a + eff(e), 0);
+  return { paid, debts, open: s(open), openList: open, ahead, suc, debt: s(debts),
+    received: s(paid.filter(e => e.category !== 'Honorários sucumbenciais')) };
+}
+function clientsWithMoney() { return (db.clients || []).map(c => ({ c, m: clientMoney(c) })); }
+function clientListHTML() {
+  const q = (state.clientQuery || '').trim().toLowerCase(), f = state.clientFilter || 'ativos';
+  let list = clientsWithMoney();
+  if (f === 'ativos') list = list.filter(x => !x.c.arquivado);
+  if (f === 'aberto') list = list.filter(x => x.m.open > 0 || x.m.debt > 0);
+  if (f === 'divida') list = list.filter(x => x.m.debt > 0);
+  if (q) list = list.filter(x => (x.c.nome || '').toLowerCase().includes(q) || (x.c.nomesCaixa || []).some(n => n.toLowerCase().includes(q))
+    || (x.c.processos || []).some(p => (p.numero || '').includes(q)));
+  list.sort((a, b) => (a.c.nome || '').localeCompare(b.c.nome || ''));
+  if (!list.length) return '<div class="empty">Nenhum cliente encontrado.</div>';
+  return list.map(({ c, m }) => `<button class="row" data-action="client" data-id="${c.id}">
+    <div class="avatar">${esc(initials(c.nome))}</div>
+    <div class="main"><div class="t"><span class="nm">${esc(c.nome)}</span></div>
+      <div class="s">${esc(c.situacao || '')}${(c.processos || []).length ? ' · ' + c.processos.length + ' caso(s)' : ''}</div></div>
+    <div class="rc">${m.debt ? `<div class="amt num red">${money(m.debt)}</div><div class="tag red">dívida</div>`
+      : m.open ? `<div class="amt num">${money(m.open)}</div><div class="tag">em aberto</div>` : m.received ? `<div class="tag ok">em dia</div>` : ''}</div>
+  </button>`).join('');
+}
+function initials(n) { const w = (n || '').split(' ').filter(x => x.length > 2 || /^[A-ZÀ-Ú]/.test(x)); return ((w[0] || '')[0] || '') + ((w.length > 1 ? w[w.length - 1][0] : '') || ''); }
+function clientsView() {
+  if (!(db.clients || []).length) return `<div class="card welcome"><div class="title">Os clientes vêm do Mac</div>
+    <p class="note">No Mac: <b>iPhone › Enviar para o iPhone</b>. Aqui: <b>iCloud › Carregar do iCloud Drive</b>.</p></div>`;
+  const f = state.clientFilter || 'ativos';
+  return `<label class="search">${icon('search', 18, 2)}<input id="client-q" placeholder="Buscar nome, nome do Caixa ou processo" value="${esc(state.clientQuery || '')}" autocomplete="off"></label>
+  <div class="seg" style="margin-bottom:12px">
+    ${[['ativos', 'Ativos'], ['aberto', 'Em aberto'], ['divida', 'Dívida'], ['todos', 'Todos']].map(([v, l]) => `<button data-action="client-filter" data-v="${v}" class="${f === v ? 'on' : ''}">${l}</button>`).join('')}
+  </div>
+  <div class="card flush" id="client-list">${clientListHTML()}</div>`;
+}
+function moneyLine(e, kind) {
+  const d = kind === 'pago' ? (e.paid_date || e.entry_date) : e.due_date;
+  return `<div class="row">${catIcon(e.category)}<div class="main"><div class="t"><span class="nm">${esc(shortTitle(e) || e.category)}</span></div>
+    <div class="s ${kind === 'divida' ? 'red' : ''}">${d ? (kind === 'pago' ? 'pago em ' : 'vencimento ') + br(d) : 'sem data'} · ${esc(e.category)}${kind === 'divida' && e.debt_note ? ' · ' + esc(e.debt_note) : ''}</div></div>
+    <div class="amt num ${kind === 'pago' ? 'in' : kind === 'divida' ? 'red' : ''}">${money(eff(e))}</div></div>`;
+}
+function clientSheet(id) {
+  const c = (db.clients || []).find(x => x.id === id); if (!c) return;
+  const m = clientMoney(c), tel = (c.telefone || '').replace(/\D/g, '');
+  const wa = tel.length >= 10 ? (tel.length <= 11 ? '55' + tel : tel) : '';
+  const sec = (t, body) => body ? `<div class="sec-title">${t}</div>${body}` : '';
+  const byDate = (a, b, k) => ((a[k] || '') < (b[k] || '') ? 1 : -1);
+  openSheet(`<div class="sheet-head"><div class="avatar big">${esc(initials(c.nome))}</div><div><div class="eyebrow">${esc(c.situacao || 'Cliente')}</div><h2>${esc(c.nome)}</h2></div></div>
+    <div class="kpis">
+      <div><small>Já pagou</small><b class="num in">${money(m.received)}</b></div>
+      <div><small>Em aberto</small><b class="num">${money(m.open)}</b></div>
+      <div><small>Dívida</small><b class="num ${m.debt ? 'red' : ''}">${money(m.debt)}</b></div>
+    </div>
+    ${c.manutencaoPendente ? '<p class="note red">Manutenção com pendência: contrato assinado ainda não marcado como arquivado.</p>' : ''}
+    <div class="contact">
+      ${c.telefone ? `<a class="pill soft" href="tel:${esc(tel)}">${icon('phone', 15, 2.2)}${esc(c.telefone)}</a>` : ''}
+      ${wa ? `<a class="pill soft" href="https://wa.me/${wa}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+      ${c.email ? `<a class="pill soft" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''}
+      ${c.cidade ? `<span class="pill soft">${esc(c.cidade)}</span>` : ''}
+    </div>
+    ${sec('Dívida em aberto (informou que não vai pagar)', m.debts.map(e => moneyLine(e, 'divida')).join(''))}
+    ${sec('A receber', m.openList.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || '')).map(e => moneyLine(e, 'aberto')).join(''))}
+    ${sec('Sucumbências esperadas', m.suc.map(e => moneyLine(e, 'aberto')).join(''))}
+    ${sec('Próxima taxa de manutenção (ainda não cobrada)', m.ahead.map(e => moneyLine(e, 'aberto')).join(''))}
+    ${sec('Pagamentos recebidos', m.paid.slice().sort((a, b) => byDate(a, b, 'paid_date')).map(e => moneyLine(e, 'pago')).join('') || '<div class="empty">Nenhum pagamento vinculado.</div>')}
+    ${sec('Processos e casos', (c.processos || []).map(p => `<div class="row"><div class="main"><div class="t"><span class="nm">${esc(p.identificacao || p.acao || 'Caso')}</span></div>
+      <div class="s">${[p.numero, p.tribunal, p.vara].filter(Boolean).map(esc).join(' · ')}</div>
+      <div class="s">${[p.fase, p.situacao].filter(Boolean).map(esc).join(' · ')}${p.resumo ? ' — ' + esc(p.resumo) : ''}</div></div></div>`).join(''))}
+    ${(c.nomesCaixa || []).length ? `<p class="note">Nomes no Caixa: ${c.nomesCaixa.map(esc).join(', ')}</p>` : ''}
+    <div class="stack"><button class="btn sec" data-action="close-sheet">Fechar</button></div>`);
+}
+
 // ───────── Folhas (formulários) ─────────
 
 function openSheet(html) {
@@ -853,6 +983,31 @@ let editing = null;
 const findEntry = id => db.data.finance_entries.find(e => e.id === Number(id));
 function sheetHead(e, eyebrow, title) {
   return `<div class="sheet-head">${catIcon(e.category, 46)}<div><div class="eyebrow">${eyebrow}</div><h2>${esc(title)}</h2></div></div>`;
+}
+
+function removeSheet(e) {
+  editing = e;
+  const rec = isOpenRecurrence(e);
+  const plan = rec ? db.data.finance_plans.find(x => x.id === e.plan_id) : null;
+  openSheet(`${sheetHead(e, 'Excluir do a receber', whoOf(e))}
+    <p class="note" style="text-align:center;margin:0 0 6px">${esc(e.category)} · ${money(e.amount_cents)}${e.due_date ? ' · vence ' + br(e.due_date) : ''}</p>
+    <label class="check-line"><input type="checkbox" id="rm-debt"><span><b>Lançar no histórico do cliente como dívida em aberto</b>
+      <small>Para quem disse que não vai pagar: sai do a receber e do caixa, mas o cliente aparece devendo este valor.</small></span></label>
+    <label class="field" id="rm-note-wrap" hidden><span>Observação (opcional)</span><input id="rm-note" placeholder="ex.: informou que não vai pagar" autocomplete="off"></label>
+    ${rec ? `<div class="field"><span>Taxa recorrente</span>
+      <label class="check-line radio"><input type="radio" name="rm-next" value="keep" checked><span>Manter a próxima cobrança (${br(addDate(e.due_date, plan.frequency, 1))})</span></label>
+      <label class="check-line radio"><input type="radio" name="rm-next" value="end"><span>Encerrar a recorrência (não cobrar mais)</span></label></div>` : ''}
+    <p class="note">Nada entra no caixa e nenhum pagamento recebido é alterado. Pode ser restaurado no Mac.</p>
+    <div class="stack">
+      <button class="btn danger" data-action="remove-confirm">${icon('trash', 18, 2.2)}Excluir</button>
+      <button class="btn sec" data-action="close-sheet">Cancelar</button>
+    </div>`);
+  const cb = $('#rm-debt');
+  cb.addEventListener('change', () => {
+    $('#rm-note-wrap').hidden = !cb.checked;
+    $('[data-action="remove-confirm"]').lastChild.textContent = cb.checked ? 'Excluir e lançar dívida' : 'Excluir';
+    if (cb.checked && $('input[name="rm-next"][value="end"]')) $('input[name="rm-next"][value="end"]').checked = true;
+  });
 }
 
 function receiveSheet(e) {
@@ -1004,7 +1159,17 @@ document.addEventListener('click', ev => {
       case 'pay': { const e = findEntry(el.dataset.id); markPaid(e, today(), null, null); render(); toast('Conta paga: ' + money(e.amount_cents)); break; }
       case 'save-entry': saveEntry(readEntryForm()); closeSheet(); render(); toast('Lançamento salvo'); break;
       case 'reopen': reopen(editing); closeSheet(); render(); toast('Voltou a pendente'); break;
+      case 'remove': removeSheet(findEntry(el.dataset.id)); break;
+      case 'remove-confirm': {
+        const debt = $('#rm-debt').checked, note = $('#rm-note') ? $('#rm-note').value : '';
+        const nx = document.querySelector('input[name="rm-next"]:checked');
+        removeReceivable(editing, debt, note, nx ? nx.value === 'keep' : false);
+        closeSheet(); render(); toast(debt ? 'Excluído e lançado como dívida do cliente' : 'Excluído do a receber'); break;
+      }
+      case 'client': clientSheet(Number(el.dataset.id)); break;
+      case 'client-filter': state.clientFilter = el.dataset.v; render(); break;
       case 'delete':
+        if (editing && editing.kind === 'entrada' && editing.status === 'pendente') { removeSheet(editing); break; }
         if (confirm('Excluir “' + shortTitle(editing) + '”? Ele vai para a lixeira do caixa (pode ser restaurado no Mac).')) { trash(editing); closeSheet(); render(); toast('Lançamento excluído'); }
         break;
       case 'opening': openingSheet(); break;

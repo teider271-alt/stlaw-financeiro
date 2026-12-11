@@ -286,7 +286,8 @@ function setOpening(month, cents) {
 async function saveToICloud() {
   if (!hasData()) { toast('Ainda não há dados para salvar.'); return; }
   const stamp = nowStamp();
-  const doc = { format: FORMAT, version: 1, schema: db.meta.schema || 7, exportedAt: stamp, device: 'iphone', data: db.data, agenda: db.agenda || null };
+  const doc = { format: FORMAT, version: 1, schema: db.meta.schema || 7, exportedAt: stamp, device: 'iphone', data: db.data, agenda: db.agenda || null,
+    clientes: db.names || {}, cadastro: db.clients || [] };
   const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });
   const file = new File([blob], FILE_NAME, { type: 'application/json' });
   const done = () => {
@@ -327,12 +328,18 @@ async function onFilePicked(file) {
   const warn = isDirty()
     ? '<p class="note red">Atenção: este iPhone tem alterações que ainda não foram salvas no iCloud. Elas serão substituídas (fica uma cópia para desfazer).</p>'
     : '';
+  const older = db.meta && db.meta.stamp && doc.exportedAt && doc.exportedAt <= db.meta.stamp;
+  const stale = older
+    ? `<p class="note red"><b>Este arquivo não é mais novo do que o que já está no iPhone</b> (este aparelho já tem o de ${esc(humanStamp(db.meta.stamp))}).
+       Se você acabou de enviar do Mac, o iCloud ainda não baixou a versão nova: abra o app <b>Arquivos › iCloud Drive › S&T LAW</b>,
+       toque no arquivo e espere baixar (a data deve mudar), depois volte aqui e carregue de novo.</p>`
+    : '';
   openSheet(`
     <div class="eyebrow">Carregar do iCloud Drive</div>
     <h2>Atualizar com o arquivo ${from}</h2>
-    <p class="note">Arquivo de ${esc(humanStamp(doc.exportedAt))} · ${count} lançamentos${agendaCount ? ' · ' + agendaCount + ' itens da agenda' : ''}.</p>
+    <p class="note"><b>Arquivo de ${esc(humanStamp(doc.exportedAt))}</b> · ${count} lançamentos${Array.isArray(doc.cadastro) ? ' · ' + doc.cadastro.length + ' clientes' : ''}${agendaCount ? ' · ' + agendaCount + ' itens da agenda' : ''}.</p>
     <p class="note">Os dados deste iPhone serão trocados pelos do arquivo. A versão atual fica guardada e pode ser desfeita.</p>
-    ${warn}
+    ${stale}${warn}
     <div class="stack">
       <button class="btn" data-action="confirm-load">Atualizar agora</button>
       <button class="btn sec" data-action="close-sheet">Cancelar</button>

@@ -44,7 +44,7 @@ function cyrb53(str, seed = 0) {
 }
 function fingerprint(data) { return cyrb53(stable(data)); }
 function hasData() { return db.data.finance_entries.length > 0; }
-function isDirty() { return hasData() && db.meta.hash !== fingerprint(db.data); }
+function isDirty() { return hasData() && (db.meta.hash !== fingerprint(db.data) || Object.keys(db.contracts || {}).length > 0); }
 
 // ───────────── Datas e dinheiro ─────────────
 
@@ -287,11 +287,11 @@ async function saveToICloud() {
   if (!hasData()) { toast('Ainda não há dados para salvar.'); return; }
   const stamp = nowStamp();
   const doc = { format: FORMAT, version: 1, schema: db.meta.schema || 7, exportedAt: stamp, device: 'iphone', data: db.data, agenda: db.agenda || null,
-    clientes: db.names || {}, cadastro: db.clients || [] };
+    clientes: db.names || {}, cadastro: db.clients || [], contratosAlterados: db.contracts || {} };
   const blob = new Blob([JSON.stringify(doc)], { type: 'application/json' });
   const file = new File([blob], FILE_NAME, { type: 'application/json' });
   const done = () => {
-    db.meta.hash = fingerprint(db.data); db.meta.stamp = stamp;
+    db.meta.hash = fingerprint(db.data); db.meta.stamp = stamp; db.contracts = {};
     db.meta.when = 'salvo no iCloud em ' + humanStamp(stamp);
     persist(); render();
   };
@@ -356,7 +356,7 @@ function confirmLoad() {
   db = { data: { finance_plans: doc.data.finance_plans, finance_entries: doc.data.finance_entries, office_cash: doc.data.office_cash }, meta: {},
     agenda: (doc.agenda && Array.isArray(doc.agenda.itens)) ? doc.agenda : keepAgenda,
     names: (doc.clientes && typeof doc.clientes === 'object') ? doc.clientes : (keepNames || {}),
-    clients: Array.isArray(doc.cadastro) ? doc.cadastro : (keepClients || []) };
+    clients: Array.isArray(doc.cadastro) ? doc.cadastro : (keepClients || []), contracts: {} };
   db.meta.schema = doc.schema || 7;
   db.meta.hash = fingerprint(db.data);
   db.meta.stamp = doc.exportedAt;
@@ -941,11 +941,13 @@ function clientsView() {
   </div>
   <div class="card flush" id="client-list">${clientListHTML()}</div>`;
 }
-function moneyLine(e, kind) {
+function moneyLine(e, kind, cid) {
   const d = kind === 'pago' ? (e.paid_date || e.entry_date) : e.due_date;
-  return `<div class="row">${catIcon(e.category)}<div class="main"><div class="t"><span class="nm">${esc(shortTitle(e) || e.category)}</span></div>
+  const act = kind === 'divida' ? 'client-undebt' : 'client-entry';
+  const trash = kind === 'aberto' ? `<button class="icon-btn" data-action="client-remove" data-id="${e.id}" data-client="${cid}" aria-label="Excluir">${icon('trash', 16, 2)}</button>` : '';
+  return `<div class="row tap" data-action="${act}" data-id="${e.id}" data-client="${cid}">${catIcon(e.category)}<div class="main"><div class="t"><span class="nm">${esc(shortTitle(e) || e.category)}</span></div>
     <div class="s ${kind === 'divida' ? 'red' : ''}">${d ? (kind === 'pago' ? 'pago em ' : 'vencimento ') + br(d) : 'sem data'} · ${esc(e.category)}${kind === 'divida' && e.debt_note ? ' · ' + esc(e.debt_note) : ''}</div></div>
-    <div class="amt num ${kind === 'pago' ? 'in' : kind === 'divida' ? 'red' : ''}">${money(eff(e))}</div></div>`;
+    <div class="amt num ${kind === 'pago' ? 'in' : kind === 'divida' ? 'red' : ''}">${money(eff(e))}</div>${trash}</div>`;
 }
 function clientSheet(id) {
   const c = (db.clients || []).find(x => x.id === id); if (!c) return;
@@ -959,23 +961,37 @@ function clientSheet(id) {
       <div><small>Em aberto</small><b class="num">${money(m.open)}</b></div>
       <div><small>Dívida</small><b class="num ${m.debt ? 'red' : ''}">${money(m.debt)}</b></div>
     </div>
-    ${c.manutencaoPendente ? '<p class="note red">Manutenção com pendência: contrato assinado ainda não marcado como arquivado.</p>' : ''}
+    <label class="check-line ok"><input type="checkbox" id="contract-cb" data-client="${c.id}" ${c.contratoArquivado ? 'checked' : ''}>
+      <span><b>Contrato assinado arquivado</b><small>${c.contratoArquivado ? 'Marcado em ' + br(c.contratoArquivado) : c.temManutencao ? 'Manutenção com pendência: marque quando o contrato assinado estiver guardado.' : 'Marque quando o contrato assinado estiver guardado.'}</small></span></label>
+    <button class="btn sec" style="margin-top:12px" data-action="client-new" data-client="${c.id}">${icon('plus', 18, 2.4)}Novo lançamento (valor, taxa ou nova ação)</button>
     <div class="contact">
       ${c.telefone ? `<a class="pill soft" href="tel:${esc(tel)}">${icon('phone', 15, 2.2)}${esc(c.telefone)}</a>` : ''}
       ${wa ? `<a class="pill soft" href="https://wa.me/${wa}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
       ${c.email ? `<a class="pill soft" href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ''}
       ${c.cidade ? `<span class="pill soft">${esc(c.cidade)}</span>` : ''}
     </div>
-    ${sec('Dívida em aberto (informou que não vai pagar)', m.debts.map(e => moneyLine(e, 'divida')).join(''))}
-    ${sec('A receber', m.openList.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || '')).map(e => moneyLine(e, 'aberto')).join(''))}
-    ${sec('Sucumbências esperadas', m.suc.map(e => moneyLine(e, 'aberto')).join(''))}
-    ${sec('Próxima taxa de manutenção (ainda não cobrada)', m.ahead.map(e => moneyLine(e, 'aberto')).join(''))}
-    ${sec('Pagamentos recebidos', m.paid.slice().sort((a, b) => byDate(a, b, 'paid_date')).map(e => moneyLine(e, 'pago')).join('') || '<div class="empty">Nenhum pagamento vinculado.</div>')}
+    ${sec('Dívida em aberto (informou que não vai pagar)', m.debts.map(e => moneyLine(e, 'divida', c.id)).join(''))}
+    ${sec('A receber', m.openList.sort((a, b) => (a.due_date || '').localeCompare(b.due_date || '')).map(e => moneyLine(e, 'aberto', c.id)).join(''))}
+    ${sec('Sucumbências esperadas', m.suc.map(e => moneyLine(e, 'aberto', c.id)).join(''))}
+    ${sec('Próxima taxa de manutenção (ainda não cobrada)', m.ahead.map(e => moneyLine(e, 'aberto', c.id)).join(''))}
+    ${sec('Pagamentos recebidos', m.paid.slice().sort((a, b) => byDate(a, b, 'paid_date')).map(e => moneyLine(e, 'pago', c.id)).join('') || '<div class="empty">Nenhum pagamento vinculado.</div>')}
     ${sec('Processos e casos', (c.processos || []).map(p => `<div class="row"><div class="main"><div class="t"><span class="nm">${esc(p.identificacao || p.acao || 'Caso')}</span></div>
       <div class="s">${[p.numero, p.tribunal, p.vara].filter(Boolean).map(esc).join(' · ')}</div>
       <div class="s">${[p.fase, p.situacao].filter(Boolean).map(esc).join(' · ')}${p.resumo ? ' — ' + esc(p.resumo) : ''}</div></div></div>`).join(''))}
     ${(c.nomesCaixa || []).length ? `<p class="note">Nomes no Caixa: ${c.nomesCaixa.map(esc).join(', ')}</p>` : ''}
+    <p class="note">Toque num lançamento para mudar valor, data ou categoria.</p>
     <div class="stack"><button class="btn sec" data-action="close-sheet">Fechar</button></div>`);
+  state.clientBack = null;
+  const cb = $('#contract-cb');
+  if (cb) cb.addEventListener('change', () => setContract(c, cb.checked));
+}
+function setContract(c, on) {
+  c.contratoArquivado = on ? today() : null;
+  c.manutencaoPendente = !!c.temManutencao && !on;
+  db.contracts = db.contracts || {};
+  db.contracts[c.id] = on;
+  persist(); render(); clientSheet(c.id);
+  toast(on ? 'Contrato assinado marcado como arquivado' : 'Marcação do contrato retirada');
 }
 
 // ───────── Folhas (formulários) ─────────
@@ -985,7 +1001,11 @@ function openSheet(html) {
   $('#sheet').hidden = false; $('#sheet-backdrop').hidden = false;
   $('#sheet').scrollTop = 0;
 }
-function closeSheet() { $('#sheet').hidden = true; $('#sheet-backdrop').hidden = true; $('#sheet').innerHTML = ''; editing = null; }
+function closeSheet() {
+  $('#sheet').hidden = true; $('#sheet-backdrop').hidden = true; $('#sheet').innerHTML = ''; editing = null;
+  const back = state.clientBack; state.clientBack = null;
+  if (back) setTimeout(() => clientSheet(back), 0);
+}
 let editing = null;
 const findEntry = id => db.data.finance_entries.find(e => e.id === Number(id));
 function sheetHead(e, eyebrow, title) {
@@ -1002,8 +1022,8 @@ function removeSheet(e) {
       <small>Para quem disse que não vai pagar: sai do a receber e do caixa, mas o cliente aparece devendo este valor.</small></span></label>
     <label class="field" id="rm-note-wrap" hidden><span>Observação (opcional)</span><input id="rm-note" placeholder="ex.: informou que não vai pagar" autocomplete="off"></label>
     ${rec ? `<div class="field"><span>Taxa recorrente</span>
-      <label class="check-line radio"><input type="radio" name="rm-next" value="keep" checked><span>Manter a próxima cobrança (${br(addDate(e.due_date, plan.frequency, 1))})</span></label>
-      <label class="check-line radio"><input type="radio" name="rm-next" value="end"><span>Encerrar a recorrência (não cobrar mais)</span></label></div>` : ''}
+      <label class="check-line radio"><input type="radio" name="rm-next" value="keep" ${(e.due_date || '') <= today() ? 'checked' : ''}><span>Manter a próxima cobrança (${br(addDate(e.due_date, plan.frequency, 1))})</span></label>
+      <label class="check-line radio"><input type="radio" name="rm-next" value="end" ${(e.due_date || '') > today() ? 'checked' : ''}><span>Encerrar a recorrência (não cobrar mais)</span></label></div>` : ''}
     <p class="note">Nada entra no caixa e nenhum pagamento recebido é alterado. Pode ser restaurado no Mac.</p>
     <div class="stack">
       <button class="btn danger" data-action="remove-confirm">${icon('trash', 18, 2.2)}Excluir</button>
@@ -1174,6 +1194,24 @@ document.addEventListener('click', ev => {
         closeSheet(); render(); toast(debt ? 'Excluído e lançado como dívida do cliente' : 'Excluído do a receber'); break;
       }
       case 'client': clientSheet(Number(el.dataset.id)); break;
+      case 'client-entry': { const e = findEntry(el.dataset.id); if (!e) break; state.clientBack = Number(el.dataset.client); entrySheet(e); break; }
+      case 'client-remove': { const e = findEntry(el.dataset.id); if (!e) break; state.clientBack = Number(el.dataset.client); removeSheet(e); break; }
+      case 'client-undebt': {
+        const e = findEntry(el.dataset.id); if (!e) break;
+        if (confirm('O cliente vai pagar? “' + shortTitle(e) + '” volta para o a receber e sai das dívidas.')) {
+          e.deleted_at = null; e.debt_open = 0; e.debt_note = null; e.updated_at = sqlNow(); persist();
+          render(); clientSheet(Number(el.dataset.client)); toast('Voltou para o a receber');
+        }
+        break;
+      }
+      case 'client-new': {
+        const c = (db.clients || []).find(x => x.id === Number(el.dataset.client)); if (!c) break;
+        const name = (c.nomesCaixa || [])[0] || c.nome;
+        if (!(c.nomesCaixa || []).includes(name)) c.nomesCaixa = [...(c.nomesCaixa || []), name];
+        const n = newEntry('entrada', currentMonth());
+        Object.assign(n, { client_name: name, description: name, status: 'pendente', due_date: today(), paid_date: null });
+        state.clientBack = c.id; entrySheet(n); break;
+      }
       case 'client-filter': state.clientFilter = el.dataset.v; render(); break;
       case 'delete':
         if (editing && editing.kind === 'entrada' && editing.status === 'pendente') { removeSheet(editing); break; }

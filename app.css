@@ -356,3 +356,6 @@ main {
 .contact { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 6px; }
 .contact .pill { text-decoration: none; display: inline-flex; align-items: center; gap: 6px; }
 .sec-title { font-size: 11.5px; font-weight: 750; letter-spacing: .08em; text-transform: uppercase; color: var(--texto2); margin: 18px 0 2px; }
+.row.tap { cursor: pointer; }
+.row.tap:active { background: rgba(17,83,132,.05); }
+.check-line.ok input { accent-color: #2E7D5B; }
